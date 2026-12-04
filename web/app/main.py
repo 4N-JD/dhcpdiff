@@ -46,6 +46,8 @@ def defaults() -> dict:
         "mapping_yaml": mapping_yaml,
         "mapping": mapping,
         "ignore_unmapped": False,
+        "merge_adjacent_pools": False,
+        "ignore_hostnames": False,
     }
 
 
@@ -75,6 +77,8 @@ async def _create_job_response(
     target_vendor: str,
     mapping_yaml: str,
     ignore_unmapped: str,
+    merge_adjacent_pools: str,
+    ignore_hostnames: str,
 ) -> dict:
     source_bytes = await source.read()
     target_bytes = await target.read()
@@ -97,6 +101,8 @@ async def _create_job_response(
             source_vendor=source_vendor or "auto",
             target_vendor=target_vendor or "auto",
             ignore_unmapped=_as_bool(ignore_unmapped),
+            merge_adjacent_pools=_as_bool(merge_adjacent_pools),
+            ignore_hostnames=_as_bool(ignore_hostnames),
         )
     except JobError as exc:
         _raise_job_error(exc)
@@ -112,6 +118,8 @@ async def create_job(
     target_vendor: str = Form("auto"),
     mapping_yaml: str = Form(""),
     ignore_unmapped: str = Form("false"),
+    merge_adjacent_pools: str = Form("false"),
+    ignore_hostnames: str = Form("false"),
 ) -> dict:
     return await _create_job_response(
         source,
@@ -120,6 +128,8 @@ async def create_job(
         target_vendor,
         mapping_yaml,
         ignore_unmapped,
+        merge_adjacent_pools,
+        ignore_hostnames,
     )
 
 
@@ -131,6 +141,8 @@ async def diff_configs(
     target_vendor: str = Form("auto"),
     mapping_yaml: str = Form(""),
     ignore_unmapped: str = Form("false"),
+    merge_adjacent_pools: str = Form("false"),
+    ignore_hostnames: str = Form("false"),
 ) -> dict:
     """Alias of POST /api/jobs — returns a job summary, not full file bodies."""
     return await _create_job_response(
@@ -140,6 +152,8 @@ async def diff_configs(
         target_vendor,
         mapping_yaml,
         ignore_unmapped,
+        merge_adjacent_pools,
+        ignore_hostnames,
     )
 
 

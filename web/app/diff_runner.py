@@ -63,6 +63,8 @@ def run_diff(
     target_vendor: str,
     mapping_path: Path,
     ignore_unmapped: bool,
+    merge_adjacent_pools: bool = False,
+    ignore_hostnames: bool = False,
     timeout: float = 600.0,
 ) -> DiffRunResult:
     cmd = [
@@ -83,6 +85,10 @@ def run_diff(
     ]
     if ignore_unmapped:
         cmd.append("--ignore-unmapped")
+    if merge_adjacent_pools:
+        cmd.append("--merge-adjacent-pools")
+    if ignore_hostnames:
+        cmd.append("--ignore-hostnames")
 
     try:
         proc = subprocess.run(

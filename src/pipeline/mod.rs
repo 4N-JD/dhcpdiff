@@ -63,6 +63,8 @@ pub fn run_diff(
     target_vendor: &str,
     mapping_path: Option<&Path>,
     ignore_unmapped: bool,
+    merge_adjacent_pools: bool,
+    ignore_hostnames: bool,
     resolver_options: ResolverOptions,
 ) -> anyhow::Result<PipelineResult> {
     let resolver = OptionResolver::load(mapping_path, resolver_options)?;
@@ -82,7 +84,15 @@ pub fn run_diff(
         anyhow::bail!("unmapped options remain; run 'dhcpdiff map' or pass --ignore-unmapped");
     }
 
-    let report = diff_configs_with_progress(&source, &target, true).with_file_meta(
+    let report =
+        diff_configs_with_progress(
+            &source,
+            &target,
+            true,
+            merge_adjacent_pools,
+            ignore_hostnames,
+        )
+        .with_file_meta(
         FileMeta {
             path: source_path.display().to_string(),
             vendor: source_vendor_id.clone(),

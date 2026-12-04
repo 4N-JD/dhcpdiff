@@ -28,6 +28,8 @@
     needsRerun: false,
     lastRunMappingYaml: null,
     lastRunIgnoreUnmapped: null,
+    lastRunMergeAdjacentPools: null,
+    lastRunIgnoreHostnames: null,
   };
 
   const SESSION_KEY = "dhcpdiff-session";
@@ -105,12 +107,22 @@
         sourceVendor: data.sourceVendor ? String(data.sourceVendor) : "auto",
         targetVendor: data.targetVendor ? String(data.targetVendor) : "auto",
         ignoreUnmapped: !!data.ignoreUnmapped,
+        mergeAdjacentPools: !!data.mergeAdjacentPools,
+        ignoreHostnames: !!data.ignoreHostnames,
         mapping: normalizeMapping(data.mapping),
         lastRunMappingYaml:
           typeof data.lastRunMappingYaml === "string" ? data.lastRunMappingYaml : null,
         lastRunIgnoreUnmapped:
           typeof data.lastRunIgnoreUnmapped === "boolean"
             ? data.lastRunIgnoreUnmapped
+            : null,
+        lastRunMergeAdjacentPools:
+          typeof data.lastRunMergeAdjacentPools === "boolean"
+            ? data.lastRunMergeAdjacentPools
+            : null,
+        lastRunIgnoreHostnames:
+          typeof data.lastRunIgnoreHostnames === "boolean"
+            ? data.lastRunIgnoreHostnames
             : null,
       };
     } catch {
@@ -125,9 +137,13 @@
         sourceVendor: $("sourceVendor")?.value || "auto",
         targetVendor: $("targetVendor")?.value || "auto",
         ignoreUnmapped: !!$("ignoreUnmapped")?.checked,
+        mergeAdjacentPools: !!$("mergeAdjacentPools")?.checked,
+        ignoreHostnames: !!$("ignoreHostnames")?.checked,
         mapping: state.mapping,
         lastRunMappingYaml: state.lastRunMappingYaml,
         lastRunIgnoreUnmapped: state.lastRunIgnoreUnmapped,
+        lastRunMergeAdjacentPools: state.lastRunMergeAdjacentPools,
+        lastRunIgnoreHostnames: state.lastRunIgnoreHostnames,
       };
       localStorage.setItem(SESSION_KEY, JSON.stringify(payload));
     } catch {
@@ -290,7 +306,12 @@
   }
 
   function mappingIsStaleVsLastRun() {
-    if (state.lastRunMappingYaml == null && state.lastRunIgnoreUnmapped == null) {
+    if (
+      state.lastRunMappingYaml == null &&
+      state.lastRunIgnoreUnmapped == null &&
+      state.lastRunMergeAdjacentPools == null &&
+      state.lastRunIgnoreHostnames == null
+    ) {
       return false;
     }
     const mappingStale =
@@ -299,7 +320,13 @@
     const ignoreStale =
       state.lastRunIgnoreUnmapped != null &&
       !!$("ignoreUnmapped")?.checked !== state.lastRunIgnoreUnmapped;
-    return mappingStale || ignoreStale;
+    const mergeStale =
+      state.lastRunMergeAdjacentPools != null &&
+      !!$("mergeAdjacentPools")?.checked !== state.lastRunMergeAdjacentPools;
+    const hostnameStale =
+      state.lastRunIgnoreHostnames != null &&
+      !!$("ignoreHostnames")?.checked !== state.lastRunIgnoreHostnames;
+    return mappingStale || ignoreStale || mergeStale || hostnameStale;
   }
 
   function emptyMapping() {
@@ -523,6 +550,8 @@
     fillVendors($("targetVendor"), state.defaults.vendors, "auto");
     applyMapping(state.defaults.mapping || emptyMapping());
     $("ignoreUnmapped").checked = !!state.defaults.ignore_unmapped;
+    $("mergeAdjacentPools").checked = !!state.defaults.merge_adjacent_pools;
+    $("ignoreHostnames").checked = !!state.defaults.ignore_hostnames;
   }
 
   async function openJobWorkspace(data, { restored = false, carryHide = null } = {}) {
@@ -577,8 +606,12 @@
     fillVendors($("targetVendor"), vendors, session.targetVendor);
     applyMapping(session.mapping);
     $("ignoreUnmapped").checked = session.ignoreUnmapped;
+    $("mergeAdjacentPools").checked = session.mergeAdjacentPools;
+    $("ignoreHostnames").checked = session.ignoreHostnames;
     state.lastRunMappingYaml = session.lastRunMappingYaml;
     state.lastRunIgnoreUnmapped = session.lastRunIgnoreUnmapped;
+    state.lastRunMergeAdjacentPools = session.lastRunMergeAdjacentPools;
+    state.lastRunIgnoreHostnames = session.lastRunIgnoreHostnames;
 
     if (session.jobId) {
       try {
@@ -1493,6 +1526,8 @@
       fd.append("target_vendor", $("targetVendor").value);
       fd.append("mapping_yaml", serializeMappingYaml(state.mapping));
       fd.append("ignore_unmapped", $("ignoreUnmapped").checked ? "true" : "false");
+      fd.append("merge_adjacent_pools", $("mergeAdjacentPools").checked ? "true" : "false");
+      fd.append("ignore_hostnames", $("ignoreHostnames").checked ? "true" : "false");
 
       const res = await fetch("/api/jobs", { method: "POST", body: fd });
       const data = await res.json().catch(() => ({}));
@@ -1518,6 +1553,8 @@
 
       state.lastRunMappingYaml = serializeMappingYaml(state.mapping);
       state.lastRunIgnoreUnmapped = !!$("ignoreUnmapped").checked;
+      state.lastRunMergeAdjacentPools = !!$("mergeAdjacentPools").checked;
+      state.lastRunIgnoreHostnames = !!$("ignoreHostnames").checked;
       const prevJobId = state.jobId;
       const carryHide = {
         entries: [...state.hide.entries],
@@ -1656,6 +1693,12 @@
   });
 
   $("ignoreUnmapped")?.addEventListener("change", () => {
+    onMappingOrPrefsChanged();
+  });
+  $("mergeAdjacentPools")?.addEventListener("change", () => {
+    onMappingOrPrefsChanged();
+  });
+  $("ignoreHostnames")?.addEventListener("change", () => {
     onMappingOrPrefsChanged();
   });
 

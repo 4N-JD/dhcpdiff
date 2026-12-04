@@ -230,13 +230,21 @@ struct DiffCtx<'a> {
     source_index: RuleIndex<'a>,
     target_index: RuleIndex<'a>,
     labels: OptionLabeler,
+    merge_adjacent_pools: bool,
+    ignore_hostnames: bool,
 }
 
 pub fn diff_configs(source: &Config, target: &Config) -> DiffReport {
-    diff_configs_with_progress(source, target, false)
+    diff_configs_with_progress(source, target, false, false, false)
 }
 
-pub fn diff_configs_with_progress(source: &Config, target: &Config, progress: bool) -> DiffReport {
+pub fn diff_configs_with_progress(
+    source: &Config,
+    target: &Config,
+    progress: bool,
+    merge_adjacent_pools: bool,
+    ignore_hostnames: bool,
+) -> DiffReport {
     let mut entries = Vec::new();
     let ctx = DiffCtx {
         source,
@@ -244,6 +252,8 @@ pub fn diff_configs_with_progress(source: &Config, target: &Config, progress: bo
         source_index: RuleIndex::build(source),
         target_index: RuleIndex::build(target),
         labels: OptionLabeler::from_configs(source, target),
+        merge_adjacent_pools,
+        ignore_hostnames,
     };
 
     if progress {
@@ -360,16 +370,10 @@ fn diff_subnet(
     let src_overlays = build_overlays(ctx.source, source, &ctx.source_index, &scenarios);
     let tgt_overlays = build_overlays(ctx.target, target, &ctx.target_index, &scenarios);
 
-    let src_pools: BTreeMap<String, &Pool> = source
-        .pools
-        .iter()
-        .map(|p| (pool_key(p), p))
-        .collect();
-    let tgt_pools: BTreeMap<String, &Pool> = target
-        .pools
-        .iter()
-        .map(|p| (pool_key(p), p))
-        .collect();
+    let src_owned = pools_for_diff(&source.pools, ctx.merge_adjacent_pools, ctx.ignore_hostnames);
+    let tgt_owned = pools_for_diff(&target.pools, ctx.merge_adjacent_pools, ctx.ignore_hostnames);
+    let src_pools: BTreeMap<String, &Pool> = src_owned.iter().map(|p| (pool_key(p), p)).collect();
+    let tgt_pools: BTreeMap<String, &Pool> = tgt_owned.iter().map(|p| (pool_key(p), p)).collect();
 
     for (k, p) in &src_pools {
         if !tgt_pools.contains_key(k) {
@@ -392,8 +396,8 @@ fn diff_subnet(
                 None,
                 &scenarios,
                 &format!("pool:{cidr}:{k}"),
-                loc_of(&p.source),
-                loc_of(&tgt_pool.source),
+                loc_of(&p.source).or_else(|| loc_of(&source.source)),
+                loc_of(&tgt_pool.source).or_else(|| loc_of(&target.source)),
                 entries,
             );
         }
@@ -750,10 +754,10 @@ fn diff_options(
             None => entries.push(DiffEntry::MissingInTarget {
                 entity: option_entity(scope, &opt, Some(v), None, &src_affected, &tgt_affected),
                 detail: format!("option {opt} = {:?} missing in target", v.value),
-                locations: DiffLocations::source_only_side(side_for_option(
-                    src_affected.clone(),
-                    Some(v),
-                )),
+                locations: DiffLocations::both_sides(
+                    side_for_option(src_affected.clone(), Some(v)),
+                    side_for_option(tgt_affected.clone(), None),
+                ),
             }),
             Some(tv) if tv != v => entries.push(DiffEntry::Changed {
                 entity: option_entity(scope, &opt, Some(v), Some(tv), &src_affected, &tgt_affected),
@@ -780,10 +784,10 @@ fn diff_options(
             entries.push(DiffEntry::ExtraInTarget {
                 entity: option_entity(scope, &opt, None, Some(v), &src_affected, &tgt_affected),
                 detail: format!("option {opt} = {:?} extra in target", v.value),
-                locations: DiffLocations::target_only_side(side_for_option(
-                    tgt_affected.clone(),
-                    Some(v),
-                )),
+                locations: DiffLocations::both_sides(
+                    side_for_option(src_affected.clone(), None),
+                    side_for_option(tgt_affected.clone(), Some(v)),
+                ),
             });
         }
     }
@@ -939,6 +943,57 @@ fn opt_string_value(v: &Option<String>) -> NormalizedValue {
 
 fn pool_key(p: &Pool) -> String {
     format!("{}-{}", p.start, p.end)
+}
+
+fn ipv4_succ(addr: Ipv4Addr) -> Option<Ipv4Addr> {
+    u32::from(addr).checked_add(1).map(Ipv4Addr::from)
+}
+
+/// DHCP option 12. Older QIP configs put a distinct host-name on each single-address dynamic pool.
+const HOST_NAME_OPTION: u16 = 12;
+
+fn options_for_merge(options: &OptionMap, ignore_hostnames: bool) -> OptionMap {
+    if !ignore_hostnames {
+        return options.clone();
+    }
+    let mut filtered = options.clone();
+    filtered.remove(&OptionKey::dhcp(HOST_NAME_OPTION));
+    filtered
+}
+
+/// Coalesce pools whose ranges touch (`next.start == prev.end + 1`) and whose
+/// options compare equal. A gap, an overlap, or an option change starts a new
+/// pool. When `ignore_hostnames` is set, host-name (option 12) is left out of
+/// that comparison and dropped from the merged pool. The merged pool keeps the
+/// first segment's source location.
+fn merge_adjacent_pools(pools: &[Pool], ignore_hostnames: bool) -> Vec<Pool> {
+    let mut sorted: Vec<&Pool> = pools.iter().collect();
+    sorted.sort_by(|a, b| (a.start, a.end).cmp(&(b.start, b.end)));
+    let mut out: Vec<Pool> = Vec::new();
+    for p in sorted {
+        if let Some(last) = out.last_mut() {
+            let touches = ipv4_succ(last.end) == Some(p.start);
+            let same_options = options_for_merge(&last.options, ignore_hostnames)
+                == options_for_merge(&p.options, ignore_hostnames);
+            if touches && same_options {
+                last.end = p.end;
+                if ignore_hostnames {
+                    last.options.remove(&OptionKey::dhcp(HOST_NAME_OPTION));
+                }
+                continue;
+            }
+        }
+        out.push(p.clone());
+    }
+    out
+}
+
+fn pools_for_diff(pools: &[Pool], merge: bool, ignore_hostnames: bool) -> Vec<Pool> {
+    if merge {
+        merge_adjacent_pools(pools, ignore_hostnames)
+    } else {
+        pools.to_vec()
+    }
 }
 
 fn filter_key(f: &Filter) -> String {
@@ -1451,6 +1506,240 @@ mod tests {
             options: BTreeMap::new(),
             extensions: BTreeMap::new(),
             source: Some(SourceRef::new("test", "test.conf", line)),
+        }
+    }
+
+    fn pool_with_opt(start: &str, end: &str, line: u32, code: u16, value: &str) -> Pool {
+        let mut pool = pool_at(start, end, line);
+        pool.options.insert(
+            crate::model::OptionKey::dhcp(code),
+            crate::model::BoundOption::new(NormalizedValue::String(value.into()), None),
+        );
+        pool
+    }
+
+    fn pool_keys_of(report: &DiffReport) -> Vec<String> {
+        report
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                DiffEntry::MissingInTarget { entity, .. } | DiffEntry::ExtraInTarget { entity, .. }
+                    if entity.kind == "pool" =>
+                {
+                    Some(entity.key.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn merge_adjacent_pools_matches_one_target_range() {
+        let source = Config {
+            subnets: vec![subnet_with(
+                "10.0.80.0/24",
+                1,
+                vec![
+                    pool_at("10.0.80.2", "10.0.80.105", 5),
+                    pool_at("10.0.80.106", "10.0.80.254", 12),
+                ],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![subnet_with(
+                "10.0.80.0/24",
+                1,
+                vec![pool_at("10.0.80.2", "10.0.80.254", 4)],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let split = diff_configs(&source, &target);
+        let keys = pool_keys_of(&split);
+        assert!(keys.iter().any(|k| k.contains("10.0.80.2-10.0.80.105")));
+        assert!(keys.iter().any(|k| k.contains("10.0.80.106-10.0.80.254")));
+
+        let merged = diff_configs_with_progress(&source, &target, false, true, false);
+        assert!(
+            pool_keys_of(&merged).is_empty(),
+            "adjacent same-option pools should match the single target range"
+        );
+    }
+
+    #[test]
+    fn merge_adjacent_pools_keeps_gap_and_option_mismatch() {
+        let gap_source = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![
+                    pool_at("10.0.0.1", "10.0.0.10", 5),
+                    pool_at("10.0.0.12", "10.0.0.20", 8),
+                ],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let gap_target = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![pool_at("10.0.0.1", "10.0.0.20", 4)],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let gap = diff_configs_with_progress(&gap_source, &gap_target, false, true, false);
+        let gap_keys = pool_keys_of(&gap);
+        assert!(gap_keys.iter().any(|k| k.contains("10.0.0.1-10.0.0.10")));
+        assert!(gap_keys.iter().any(|k| k.contains("10.0.0.12-10.0.0.20")));
+
+        let opt_source = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![
+                    pool_with_opt("10.0.0.1", "10.0.0.10", 5, 15, "a.example"),
+                    pool_with_opt("10.0.0.11", "10.0.0.20", 8, 15, "b.example"),
+                ],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let opt_target = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![pool_with_opt("10.0.0.1", "10.0.0.20", 4, 15, "a.example")],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let mismatched = diff_configs_with_progress(&opt_source, &opt_target, false, true, false);
+        let keys = pool_keys_of(&mismatched);
+        assert!(keys.iter().any(|k| k.contains("10.0.0.1-10.0.0.10")));
+        assert!(keys.iter().any(|k| k.contains("10.0.0.11-10.0.0.20")));
+    }
+
+    #[test]
+    fn ignore_hostnames_merges_single_ip_pools() {
+        let source = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![
+                    pool_with_opt("10.0.0.1", "10.0.0.1", 5, 12, "host-a"),
+                    pool_with_opt("10.0.0.2", "10.0.0.2", 8, 12, "host-b"),
+                ],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                1,
+                vec![pool_at("10.0.0.1", "10.0.0.2", 4)],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let strict = diff_configs_with_progress(&source, &target, false, true, false);
+        let strict_keys = pool_keys_of(&strict);
+        assert!(strict_keys.iter().any(|k| k.contains("10.0.0.1-10.0.0.1")));
+        assert!(strict_keys.iter().any(|k| k.contains("10.0.0.2-10.0.0.2")));
+
+        let merged = diff_configs_with_progress(&source, &target, false, true, true);
+        assert!(
+            pool_keys_of(&merged).is_empty(),
+            "host-name differences should not block a merge"
+        );
+    }
+
+    #[test]
+    fn extra_pool_option_points_at_source_pool() {
+        let source = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                2,
+                vec![pool_at("10.0.0.10", "10.0.0.20", 6)],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                3,
+                vec![pool_with_opt("10.0.0.10", "10.0.0.20", 8, 15, "example.com")],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let report = diff_configs(&source, &target);
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    DiffEntry::ExtraInTarget { entity, .. } if entity.kind == "option"
+                )
+            })
+            .expect("extra option");
+        match entry {
+            DiffEntry::ExtraInTarget { locations, .. } => {
+                assert_eq!(locations.source.as_ref().unwrap().affected.line, 6);
+                assert_eq!(locations.target.as_ref().unwrap().affected.line, 8);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn extra_pool_option_falls_back_to_source_subnet_without_pool_location() {
+        let mut source_pool = pool_at("10.0.0.10", "10.0.0.20", 6);
+        source_pool.source = None;
+        let source = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                2,
+                vec![source_pool],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![subnet_with(
+                "10.0.0.0/24",
+                3,
+                vec![pool_with_opt("10.0.0.10", "10.0.0.20", 8, 15, "example.com")],
+                vec![],
+            )],
+            ..Config::default()
+        };
+        let report = diff_configs(&source, &target);
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    DiffEntry::ExtraInTarget { entity, .. } if entity.kind == "option"
+                )
+            })
+            .expect("extra option");
+        match entry {
+            DiffEntry::ExtraInTarget { locations, .. } => {
+                assert_eq!(
+                    locations.source.as_ref().unwrap().affected.line,
+                    2,
+                    "source pane should highlight the subnet when the pool has no location"
+                );
+            }
+            _ => unreachable!(),
         }
     }
 

@@ -211,6 +211,8 @@ def create_job_from_upload(
     source_vendor: str,
     target_vendor: str,
     ignore_unmapped: bool,
+    merge_adjacent_pools: bool = False,
+    ignore_hostnames: bool = False,
 ) -> JobSummary:
     cleanup_expired_jobs()
 
@@ -238,6 +240,8 @@ def create_job_from_upload(
         target_vendor=target_vendor,
         mapping_path=mapping_path,
         ignore_unmapped=ignore_unmapped,
+        merge_adjacent_pools=merge_adjacent_pools,
+        ignore_hostnames=ignore_hostnames,
     )
 
     if not result.ok:

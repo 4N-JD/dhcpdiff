@@ -13,6 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from app.diff_runner import run_diff  # noqa: E402
 from app.jobs import (  # noqa: E402
     JobError,
     build_line_offsets,
@@ -507,6 +508,55 @@ class EquivalenceSuggestionTests(unittest.TestCase):
         )
         out = list_equivalence_suggestions(self.job_id)
         self.assertEqual(out["total"], 0)
+
+
+class DiffRunnerFlagTests(unittest.TestCase):
+    def test_merge_adjacent_pools_appended_when_set(self):
+        with mock.patch("app.diff_runner.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout='{"entries":[]}\n', stderr="")
+            result = run_diff(
+                source_path=Path("source.conf"),
+                target_path=Path("target.conf"),
+                source_vendor="auto",
+                target_vendor="auto",
+                mapping_path=Path("user.yaml"),
+                ignore_unmapped=False,
+                merge_adjacent_pools=True,
+            )
+        self.assertTrue(result.ok)
+        cmd = run.call_args.args[0]
+        self.assertIn("--merge-adjacent-pools", cmd)
+        self.assertNotIn("--ignore-hostnames", cmd)
+
+    def test_ignore_hostnames_appended_when_set(self):
+        with mock.patch("app.diff_runner.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout='{"entries":[]}\n', stderr="")
+            run_diff(
+                source_path=Path("source.conf"),
+                target_path=Path("target.conf"),
+                source_vendor="auto",
+                target_vendor="auto",
+                mapping_path=Path("user.yaml"),
+                ignore_unmapped=False,
+                ignore_hostnames=True,
+            )
+        cmd = run.call_args.args[0]
+        self.assertIn("--ignore-hostnames", cmd)
+
+    def test_merge_adjacent_pools_omitted_by_default(self):
+        with mock.patch("app.diff_runner.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout='{"entries":[]}\n', stderr="")
+            run_diff(
+                source_path=Path("source.conf"),
+                target_path=Path("target.conf"),
+                source_vendor="auto",
+                target_vendor="auto",
+                mapping_path=Path("user.yaml"),
+                ignore_unmapped=False,
+            )
+        cmd = run.call_args.args[0]
+        self.assertNotIn("--merge-adjacent-pools", cmd)
+        self.assertNotIn("--ignore-hostnames", cmd)
 
 
 class CreateJobApiTests(unittest.TestCase):

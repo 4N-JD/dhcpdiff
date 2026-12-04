@@ -39,8 +39,12 @@ Compare source and target configs:
 dhcpdiff diff \
   --source tests/fixtures/paired_qip.conf --source-vendor qip \
   --target tests/fixtures/paired_infoblox.conf --target-vendor infoblox \
-  --ignore-unmapped
+  --ignore-unmapped \
+  --merge-adjacent-pools \
+  --ignore-hostnames
 ```
+
+`--merge-adjacent-pools` treats contiguous ranges in the same subnet as one pool when their options match, so a split source range can match a single target range. A gap or an option difference keeps the pools separate. `--ignore-hostnames` leaves DHCP host-name (option 12) out of that comparison, which covers older QIP configs that put a hostname on each single-address dynamic pool.
 
 Interactively map unknown options (writes `mappings/user.yaml`):
 

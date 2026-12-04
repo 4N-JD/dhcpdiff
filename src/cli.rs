@@ -31,6 +31,12 @@ pub enum Commands {
         format: ReportFormat,
         #[arg(long)]
         ignore_unmapped: bool,
+        /// Treat contiguous pools with the same options as one range
+        #[arg(long)]
+        merge_adjacent_pools: bool,
+        /// Ignore DHCP host-name (option 12) when merging adjacent pools
+        #[arg(long)]
+        ignore_hostnames: bool,
     },
     /// Normalize a config to unified JSON IR
     Normalize {
@@ -116,6 +122,8 @@ pub fn run() -> anyhow::Result<()> {
             mapping,
             format,
             ignore_unmapped,
+            merge_adjacent_pools,
+            ignore_hostnames,
         } => {
             let default_mapping = default_mapping_path();
             let mapping_path = mapping
@@ -129,6 +137,8 @@ pub fn run() -> anyhow::Result<()> {
                 &target_vendor,
                 mapping_path,
                 ignore_unmapped,
+                merge_adjacent_pools,
+                ignore_hostnames,
                 ResolverOptions::default(),
             )?;
             let code = print_diff_result(&result, format.into_output_format())?;
