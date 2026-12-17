@@ -73,6 +73,16 @@ impl LocationRef {
             && self.line == other.line
             && self.end_line == other.end_line
     }
+
+    /// True when `other` lies entirely inside this span (same file).
+    pub fn contains_span(&self, other: &Self) -> bool {
+        if self.file != other.file {
+            return false;
+        }
+        let self_end = self.end_line.unwrap_or(self.line);
+        let other_end = other.end_line.unwrap_or(other.line);
+        self.line <= other.line && self_end >= other_end
+    }
 }
 
 /// Per-side locations: the compared child scope and optional winning declaration.
@@ -81,6 +91,9 @@ pub struct SideLocations {
     pub affected: LocationRef,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declaration: Option<LocationRef>,
+    /// Enclosing scope when the affected object is not inside that block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<LocationRef>,
 }
 
 impl SideLocations {
@@ -88,6 +101,7 @@ impl SideLocations {
         Self {
             affected,
             declaration: None,
+            parent: None,
         }
     }
 
@@ -96,6 +110,7 @@ impl SideLocations {
         Self {
             affected,
             declaration,
+            parent: None,
         }
     }
 }
@@ -110,6 +125,8 @@ impl<'de> Deserialize<'de> for SideLocations {
             affected: LocationRef,
             #[serde(default)]
             declaration: Option<LocationRef>,
+            #[serde(default)]
+            parent: Option<LocationRef>,
         }
 
         #[derive(Deserialize)]
@@ -123,6 +140,7 @@ impl<'de> Deserialize<'de> for SideLocations {
             Wire::Nested(n) => Ok(Self {
                 affected: n.affected,
                 declaration: n.declaration,
+                parent: n.parent,
             }),
             Wire::Flat(loc) => Ok(Self::affected_only(loc)),
         }

@@ -781,6 +781,21 @@ button.primary:hover { filter: brightness(1.05); }
   color: var(--muted);
 }
 
+.jump-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--code-bg);
+}
+
+.jump-row button {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.15rem 0.5rem;
+}
+
 .parent-scope-banner {
   padding: 0.35rem 0.7rem;
   font-size: 0.75rem;
@@ -873,6 +888,15 @@ button.primary:hover { filter: brightness(1.05); }
   padding-left: 0;
   color: #6b5b16;
   font-weight: 600;
+}
+
+.file-scroll .line.hl-parent {
+  background: #e7eef8;
+}
+
+.file-scroll .line.hl-parent .num {
+  border-left: 3px solid #3d6f99;
+  color: #244860;
 }
 
 .file-scroll .line.hl-decl {

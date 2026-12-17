@@ -906,14 +906,33 @@
   }
 
   function sideHighlights(sideLoc) {
-    if (!sideLoc) return { affected: null, declaration: null };
-    if (sideLoc.affected || sideLoc.declaration) {
+    if (!sideLoc) return { affected: null, declaration: null, parent: null };
+    if (sideLoc.affected || sideLoc.declaration || sideLoc.parent) {
       return {
         affected: locationRange(sideLoc.affected),
         declaration: locationRange(sideLoc.declaration),
+        parent: locationRange(sideLoc.parent),
       };
     }
-    return { affected: locationRange(sideLoc), declaration: null };
+    return { affected: locationRange(sideLoc), declaration: null, parent: null };
+  }
+
+  function rangesEqual(a, b) {
+    if (!a || !b) return false;
+    return a.start === b.start && a.end === b.end;
+  }
+
+  function jumpTargets(hl) {
+    const items = [];
+    const push = (id, label, range) => {
+      if (!range) return;
+      if (items.some((item) => rangesEqual(item.range, range))) return;
+      items.push({ id, label, range });
+    };
+    push("declaration", "Jump to definition", hl.declaration);
+    push("affected", "Jump to affected object", hl.affected);
+    push("parent", "Jump to parent", hl.parent);
+    return items.length > 1 ? items : [];
   }
 
   function inRange(n, range) {
@@ -1191,6 +1210,7 @@
     $("ignoreParentBtn")?.addEventListener("click", ignoreSelectedParent);
     $("mappingIgnoreBtn")?.addEventListener("click", addSelectedToMappingIgnore);
     bindMapOptionUi(e);
+    bindJumpButtons();
   }
 
   function canMapOption(entry) {
@@ -1380,7 +1400,8 @@
     const isAbsentSide =
       (entry?.category === "missing" && side === "target") ||
       (entry?.category === "extra" && side === "source");
-    if (!hl.affected && !hl.declaration) {
+    const hasSpan = !!(hl.affected || hl.declaration || hl.parent);
+    if (!hasSpan) {
       return `<div class="code-panel absent">
         <header><span class="side">${escapeHtml(label)}</span><span>${escapeHtml(meta.name || side)}</span></header>
         <div class="file-scroll"><div class="file-empty">(not present in this file for the selected difference)</div></div>
@@ -1389,15 +1410,25 @@
     const parts = [];
     if (hl.declaration) parts.push(`declared ${hl.declaration.start}–${hl.declaration.end}`);
     if (hl.affected) parts.push(`affects ${hl.affected.start}–${hl.affected.end}`);
+    if (hl.parent) parts.push(`parent ${hl.parent.start}–${hl.parent.end}`);
     const lineCount = meta.line_count || 0;
-    const parentBanner = isAbsentSide
+    // Structural gaps show the enclosing block. Option diffs still have the object.
+    const parentContext = isAbsentSide && entry?.entity?.kind !== "option";
+    const jumps = jumpTargets(hl)
+      .map(
+        (item) =>
+          `<button type="button" class="jump-btn" data-side="${escapeHtml(side)}" data-jump="${item.id}">${escapeHtml(item.label)}</button>`
+      )
+      .join("");
+    const parentBanner = parentContext
       ? `<div class="parent-scope-banner">Not present here — showing parent scope</div>`
       : "";
-    return `<div class="code-panel${isAbsentSide ? " parent-context" : ""}">
+    return `<div class="code-panel${parentContext ? " parent-context" : ""}">
       <header>
         <span class="side">${escapeHtml(label)}</span>
         <span>${escapeHtml(meta.name || side)} · ${escapeHtml(parts.join(" · "))}</span>
       </header>
+      ${jumps ? `<div class="jump-row">${jumps}</div>` : ""}
       ${parentBanner}
       <div class="file-scroll virt-file" data-side="${escapeHtml(side)}" data-lines="${lineCount}">
         <div class="virt-spacer" style="height:${lineCount * LINE_H}px">
@@ -1423,15 +1454,33 @@
     await Promise.all(["source", "target"].map((side) => setupFilePane(side, true)));
   }
 
+  function lineOfRange(range) {
+    return range && (range.focus || range.start);
+  }
+
   function jumpLineForSide(side) {
     const hl = sideHighlights(state.selectedEntry?.locations?.[side]);
-    const decl = hl.declaration;
-    const aff = hl.affected;
     return (
-      (decl && (decl.focus || decl.start)) ||
-      (aff && (aff.focus || aff.start)) ||
+      lineOfRange(hl.declaration) ||
+      lineOfRange(hl.affected) ||
+      lineOfRange(hl.parent) ||
       1
     );
+  }
+
+  function bindJumpButtons() {
+    document.querySelectorAll(".jump-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const side = btn.dataset.side;
+        const hl = sideHighlights(state.selectedEntry?.locations?.[side]);
+        const range = hl[btn.dataset.jump];
+        const line = lineOfRange(range);
+        const scroller = document.querySelector(`.virt-file[data-side="${side}"]`);
+        if (!scroller || !line) return;
+        scroller.scrollTop = Math.max(0, (line - 1) * LINE_H - scroller.clientHeight / 3);
+        await paintFilePane(side);
+      });
+    });
   }
 
   async function setupFilePane(side, jump) {
@@ -1480,21 +1529,24 @@
     }
 
     const hl = sideHighlights(state.selectedEntry?.locations?.[side]);
-    const hasAny = !!(hl.affected || hl.declaration);
+    const hasAny = !!(hl.affected || hl.declaration || hl.parent);
     const parts = [];
     for (let i = 0; i < data.lines.length; i++) {
       const n = data.start + i;
       const line = data.lines[i];
       const isDecl = inRange(n, hl.declaration);
       const isAff = inRange(n, hl.affected);
+      const isParent = inRange(n, hl.parent);
       const isFocus =
         (hl.declaration && hl.declaration.focus === n) ||
-        (hl.affected && hl.affected.focus === n);
-      const dim = hasAny && !isDecl && !isAff;
+        (hl.affected && hl.affected.focus === n) ||
+        (hl.parent && hl.parent.focus === n);
+      const dim = hasAny && !isDecl && !isAff && !isParent;
       const classes = [
         "line",
         isDecl ? "hl-decl" : "",
         isAff ? "hl-affected" : "",
+        isParent && !isDecl && !isAff ? "hl-parent" : "",
         isFocus ? "focus" : "",
         dim ? "dim" : "",
       ]

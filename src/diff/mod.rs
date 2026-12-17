@@ -315,6 +315,8 @@ pub fn diff_configs_with_progress(
         &ctx.labels,
         None,
         None,
+        None,
+        None,
         &mut entries,
     );
     diff_reservations(&ctx, &mut entries);
@@ -396,8 +398,10 @@ fn diff_subnet(
                 None,
                 &scenarios,
                 &format!("pool:{cidr}:{k}"),
-                loc_of(&p.source).or_else(|| loc_of(&source.source)),
-                loc_of(&tgt_pool.source).or_else(|| loc_of(&target.source)),
+                loc_of(&p.source),
+                loc_of(&tgt_pool.source),
+                loc_of(&source.source),
+                loc_of(&target.source),
                 entries,
             );
         }
@@ -555,6 +559,8 @@ fn diff_reservations(ctx: &DiffCtx<'_>, entries: &mut Vec<DiffEntry>) {
                     &format!("reservation:{ip}"),
                     loc_of(&r.source),
                     loc_of(&t.source),
+                    loc_of(&src_sn.source),
+                    loc_of(&tgt_sn.source),
                     entries,
                 );
             }
@@ -588,6 +594,8 @@ fn diff_entity_scenarios(
     scope_prefix: &str,
     src_loc: Option<LocationRef>,
     tgt_loc: Option<LocationRef>,
+    src_parent: Option<LocationRef>,
+    tgt_parent: Option<LocationRef>,
     entries: &mut Vec<DiffEntry>,
 ) {
     let baseline_key = scenario_cache_key(&ClientScenario::baseline());
@@ -610,6 +618,8 @@ fn diff_entity_scenarios(
         &ctx.labels,
         src_loc.clone(),
         tgt_loc.clone(),
+        src_parent.clone(),
+        tgt_parent.clone(),
         entries,
     );
 
@@ -642,6 +652,8 @@ fn diff_entity_scenarios(
             &ctx.labels,
             src_loc.clone(),
             tgt_loc.clone(),
+            src_parent.clone(),
+            tgt_parent.clone(),
             entries,
         );
     }
@@ -657,6 +669,8 @@ fn diff_scenario_options(
     labels: &OptionLabeler,
     src_loc: Option<LocationRef>,
     tgt_loc: Option<LocationRef>,
+    src_parent: Option<LocationRef>,
+    tgt_parent: Option<LocationRef>,
     entries: &mut Vec<DiffEntry>,
 ) {
     let mut keys = BTreeMap::new();
@@ -683,6 +697,8 @@ fn diff_scenario_options(
         labels,
         src_loc,
         tgt_loc,
+        src_parent,
+        tgt_parent,
         entries,
     );
 }
@@ -734,6 +750,8 @@ fn diff_options(
     labels: &OptionLabeler,
     src_affected: Option<LocationRef>,
     tgt_affected: Option<LocationRef>,
+    src_parent: Option<LocationRef>,
+    tgt_parent: Option<LocationRef>,
     entries: &mut Vec<DiffEntry>,
 ) {
     for (k, v) in source {
@@ -745,6 +763,7 @@ fn diff_options(
                 locations: DiffLocations::source_only_side(side_for_option(
                     src_affected.clone(),
                     Some(v),
+                    src_parent.clone(),
                 )),
             });
             continue;
@@ -755,8 +774,8 @@ fn diff_options(
                 entity: option_entity(scope, &opt, Some(v), None, &src_affected, &tgt_affected),
                 detail: format!("option {opt} = {:?} missing in target", v.value),
                 locations: DiffLocations::both_sides(
-                    side_for_option(src_affected.clone(), Some(v)),
-                    side_for_option(tgt_affected.clone(), None),
+                    side_for_option(src_affected.clone(), Some(v), src_parent.clone()),
+                    side_for_option(tgt_affected.clone(), None, tgt_parent.clone()),
                 ),
             }),
             Some(tv) if tv != v => entries.push(DiffEntry::Changed {
@@ -768,8 +787,8 @@ fn diff_options(
                     target: tv.value.clone(),
                 },
                 locations: DiffLocations::both_sides(
-                    side_for_option(src_affected.clone(), Some(v)),
-                    side_for_option(tgt_affected.clone(), Some(tv)),
+                    side_for_option(src_affected.clone(), Some(v), src_parent.clone()),
+                    side_for_option(tgt_affected.clone(), Some(tv), tgt_parent.clone()),
                 ),
             }),
             _ => {}
@@ -785,8 +804,8 @@ fn diff_options(
                 entity: option_entity(scope, &opt, None, Some(v), &src_affected, &tgt_affected),
                 detail: format!("option {opt} = {:?} extra in target", v.value),
                 locations: DiffLocations::both_sides(
-                    side_for_option(src_affected.clone(), None),
-                    side_for_option(tgt_affected.clone(), Some(v)),
+                    side_for_option(src_affected.clone(), None, src_parent.clone()),
+                    side_for_option(tgt_affected.clone(), Some(v), tgt_parent.clone()),
                 ),
             });
         }
@@ -796,15 +815,25 @@ fn diff_options(
 fn side_for_option(
     affected: Option<LocationRef>,
     bound: Option<&BoundOption>,
+    parent: Option<LocationRef>,
 ) -> Option<SideLocations> {
     let declaration = bound
         .and_then(|b| b.source.as_ref())
         .map(LocationRef::from_source_ref);
-    match (affected, declaration) {
-        (Some(aff), decl) => Some(SideLocations::with_declaration(aff, decl)),
-        (None, Some(decl)) => Some(SideLocations::affected_only(decl)),
-        (None, None) => None,
-    }
+    // Object span, then the enclosing scope, then the option statement itself.
+    let affected = affected
+        .or_else(|| parent.clone())
+        .or_else(|| declaration.clone());
+    let Some(affected) = affected else {
+        return None;
+    };
+    let declaration = declaration.filter(|d| !d.same_span(&affected));
+    let parent = parent.filter(|p| !p.same_span(&affected) && !p.contains_span(&affected));
+    Some(SideLocations {
+        affected,
+        declaration,
+        parent,
+    })
 }
 
 fn option_entity(
@@ -1861,5 +1890,149 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn span(line: u32, end: u32) -> SourceRef {
+        SourceRef::with_span("test", "test.conf", line, Some(end))
+    }
+
+    fn routers_at(line: u32, declared_in: &str) -> (crate::model::OptionKey, BoundOption) {
+        (
+            crate::model::OptionKey::dhcp(3),
+            BoundOption::new(
+                NormalizedValue::String("10.0.0.1".into()),
+                Some(SourceRef::new("test", "test.conf", line)),
+            )
+            .with_declared_in(declared_in),
+        )
+    }
+
+    fn option_missing_on<'a>(
+        report: &'a DiffReport,
+        scope_prefix: &str,
+    ) -> &'a DiffLocations {
+        report
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                DiffEntry::MissingInTarget { entity, locations, .. }
+                    if entity.kind == "option" && entity.key.starts_with(scope_prefix) =>
+                {
+                    Some(locations)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing option under {scope_prefix}"))
+    }
+
+    #[test]
+    fn inherited_option_on_external_reservation_keeps_parent_span() {
+        let (key, opt) = routers_at(12, "Subnet");
+        let mut source_subnet = subnet_with(
+            "10.0.0.0/24",
+            10,
+            vec![],
+            vec![reservation_at("10.0.0.50", "aa:bb:cc:dd:ee:01", 100)],
+        );
+        source_subnet.source = Some(span(10, 20));
+        source_subnet.options.insert(key.clone(), opt);
+        source_subnet.reservations[0].source = Some(span(100, 103));
+
+        let mut target_subnet = subnet_with(
+            "10.0.0.0/24",
+            30,
+            vec![],
+            vec![reservation_at("10.0.0.50", "aa:bb:cc:dd:ee:01", 200)],
+        );
+        target_subnet.source = Some(span(30, 40));
+        target_subnet.reservations[0].source = Some(span(200, 203));
+
+        let source = Config {
+            subnets: vec![source_subnet],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![target_subnet],
+            ..Config::default()
+        };
+        let report = diff_configs(&source, &target);
+        let locations = option_missing_on(&report, "reservation:10.0.0.50");
+        let src = locations.source.as_ref().expect("source side");
+        let tgt = locations.target.as_ref().expect("target side");
+
+        assert_eq!(src.declaration.as_ref().map(|d| d.line), Some(12));
+        assert_eq!(src.affected.line, 100);
+        assert_eq!(src.parent.as_ref().map(|p| p.line), Some(10));
+        assert!(tgt.declaration.is_none());
+        assert_eq!(tgt.affected.line, 200);
+        assert_eq!(tgt.parent.as_ref().map(|p| p.line), Some(30));
+    }
+
+    #[test]
+    fn inherited_subnet_option_on_nested_pool_omits_parent() {
+        let (key, opt) = routers_at(12, "Subnet");
+        let mut source_pool = pool_at("10.0.0.10", "10.0.0.20", 20);
+        source_pool.source = Some(span(20, 25));
+        let mut source_subnet = subnet_with("10.0.0.0/24", 10, vec![source_pool], vec![]);
+        source_subnet.source = Some(span(10, 40));
+        source_subnet.options.insert(key, opt);
+
+        let mut target_pool = pool_at("10.0.0.10", "10.0.0.20", 20);
+        target_pool.source = Some(span(20, 25));
+        let mut target_subnet = subnet_with("10.0.0.0/24", 10, vec![target_pool], vec![]);
+        target_subnet.source = Some(span(10, 40));
+
+        let source = Config {
+            subnets: vec![source_subnet],
+            ..Config::default()
+        };
+        let target = Config {
+            subnets: vec![target_subnet],
+            ..Config::default()
+        };
+        let report = diff_configs(&source, &target);
+        let locations = option_missing_on(&report, "pool:10.0.0.0/24:10.0.0.10-10.0.0.20");
+        let src = locations.source.as_ref().expect("source side");
+        let tgt = locations.target.as_ref().expect("target side");
+        assert_eq!(src.declaration.as_ref().map(|d| d.line), Some(12));
+        assert_eq!(src.affected.line, 20);
+        assert!(src.parent.is_none(), "pool sits inside the subnet span");
+        assert!(tgt.declaration.is_none());
+        assert_eq!(tgt.affected.line, 20);
+        assert!(tgt.parent.is_none());
+    }
+
+    #[test]
+    fn inherited_global_option_on_pool_has_declaration_and_affected() {
+        let (key, opt) = routers_at(1, "Global");
+        let mut source_pool = pool_at("10.0.0.10", "10.0.0.20", 20);
+        source_pool.source = Some(span(20, 25));
+        let mut source_subnet = subnet_with("10.0.0.0/24", 10, vec![source_pool], vec![]);
+        source_subnet.source = Some(span(10, 40));
+        let source = Config {
+            global_options: BTreeMap::from([ (key, opt) ]),
+            subnets: vec![source_subnet],
+            ..Config::default()
+        };
+
+        let mut target_pool = pool_at("10.0.0.10", "10.0.0.20", 60);
+        target_pool.source = Some(span(60, 65));
+        let mut target_subnet = subnet_with("10.0.0.0/24", 50, vec![target_pool], vec![]);
+        target_subnet.source = Some(span(50, 80));
+        let target = Config {
+            subnets: vec![target_subnet],
+            ..Config::default()
+        };
+
+        let report = diff_configs(&source, &target);
+        let locations = option_missing_on(&report, "pool:10.0.0.0/24:10.0.0.10-10.0.0.20");
+        let src = locations.source.as_ref().expect("source side");
+        let tgt = locations.target.as_ref().expect("target side");
+        assert_eq!(src.declaration.as_ref().map(|d| d.line), Some(1));
+        assert_eq!(src.affected.line, 20);
+        assert!(src.parent.is_none());
+        assert!(tgt.declaration.is_none());
+        assert_eq!(tgt.affected.line, 60);
+        assert!(tgt.parent.is_none());
     }
 }
