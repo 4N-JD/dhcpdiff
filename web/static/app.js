@@ -33,6 +33,7 @@
   };
 
   const SESSION_KEY = "dhcpdiff-session";
+  const THEME_KEY = "dhcpdiff-theme";
 
   const $ = (id) => document.getElementById(id);
 
@@ -1725,6 +1726,23 @@
       showError(String(err));
     }
   }
+
+  function applyTheme(theme) {
+    const dark = theme === "dark";
+    if (dark) document.documentElement.dataset.theme = "dark";
+    else delete document.documentElement.dataset.theme;
+    const btn = $("themeToggle");
+    if (!btn) return;
+    btn.setAttribute("aria-pressed", dark ? "true" : "false");
+    btn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+  }
+
+  applyTheme(localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light");
+  $("themeToggle")?.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    localStorage.setItem(THEME_KEY, next);
+    applyTheme(next);
+  });
 
   $("runBtn").addEventListener("click", runDiff);
   $("resetHiddenBtn")?.addEventListener("click", () => {
