@@ -33,6 +33,7 @@ impl VendorPlugin for QipPlugin {
 
     fn detect(&self, input: &Input) -> DetectionScore {
         if input.content.contains("dynamic-dhcp")
+            || input.content.contains("automatic-dhcp")
             || input.content.contains("manual-dhcp")
             || input.content.contains("vendor-class ")
         {
@@ -131,7 +132,7 @@ fn parse_qip_subnet(
 
     for child in &block.children {
         match child {
-            IscNode::Block(b) if b.header.starts_with("dynamic-dhcp range ") => {
+            IscNode::Block(b) if is_dynamic_range(&b.header) => {
                 subnet.pools.push(parse_qip_pool(b, file, definitions)?);
             }
             IscNode::Block(b) if b.header.starts_with("manual-dhcp ") => {
@@ -168,6 +169,10 @@ fn parse_qip_subnet(
         }
     }
     Ok(subnet)
+}
+
+fn is_dynamic_range(header: &str) -> bool {
+    header.starts_with("dynamic-dhcp range ") || header.starts_with("automatic-dhcp range ")
 }
 
 fn parse_qip_pool(

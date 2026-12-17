@@ -1,3 +1,4 @@
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use dhcpdiff::diff::DiffEntry;
@@ -62,6 +63,27 @@ fn parse_qip_fixture() {
 
     assert!(config.subnet_count() >= 1);
     assert!(config.pool_count() >= 1);
+}
+
+#[test]
+fn parse_qip_automatic_dhcp_range_as_pool() {
+    let registry = VendorRegistry::new();
+    let input = Input {
+        path: PathBuf::from("automatic.conf"),
+        content: "\
+subnet 10.1.0.0 netmask 255.255.255.0 {
+    automatic-dhcp range 10.1.0.10 10.1.0.20 {
+    }
+}
+"
+        .to_string(),
+    };
+    assert_eq!(registry.detect(&input).unwrap().id(), "qip");
+    let config = registry.parse_and_normalize("qip", &input).unwrap();
+    assert_eq!(config.pool_count(), 1);
+    let pool = &config.subnets[0].pools[0];
+    assert_eq!(pool.start, "10.1.0.10".parse::<Ipv4Addr>().unwrap());
+    assert_eq!(pool.end, "10.1.0.20".parse::<Ipv4Addr>().unwrap());
 }
 
 #[test]
